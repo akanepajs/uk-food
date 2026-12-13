@@ -2,9 +2,13 @@ name: check-freshness
 
 # Alerting replacement for the removed daily-scrape cron (2026-07-23): the
 # retail scrape runs on Art's PC (scraper/run_daily_local.ps1, 09:00 local),
-# so GitHub no longer emails when a scrape fails. This check runs at 15:17
-# Riga time to allow for delayed laptop starts and publishes. It triggers a
-# failure email if the retail history has no rows for today's UTC date.
+# so GitHub no longer emails when a scrape fails. The cron asks for 15:17
+# Riga time, but GitHub starts scheduled runs hours late (on 10, 11 and
+# 13 Dec 2026 it ran between 02:28 and 07:16 Riga time, before the morning
+# scrape, and failed falsely). So the expected date comes from the Riga
+# clock at run time: from 10:00 Riga time today's rows are required; before
+# 10:00 yesterday's rows are enough. A missed scrape is still caught by the
+# next run that starts after 10:00.
 
 on:
   schedule:
@@ -20,15 +24,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Retail history must contain today's UTC date
+      - name: Retail history must contain the expected Riga date
         run: |
           node -e "
           const h = require('./scraper/data/history/history.json');
-          const today = new Date().toISOString().slice(0, 10);
+          const rigaDate = d => new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Riga'}).format(d);
+          const now = new Date();
+          const hour = Number(new Intl.DateTimeFormat('en-GB', {timeZone: 'Europe/Riga', hour: '2-digit', hourCycle: 'h23'}).format(now));
+          const today = rigaDate(now);
+          const expected = hour >= 10 ? today : rigaDate(new Date(now.getTime() - 24 * 3600 * 1000));
           const latest = h.map(r => r.date).sort().at(-1);
-          console.log('latest retail date:', latest, '| today (UTC):', today);
-          if (latest !== today) {
-            console.error('STALE: no retail rows for ' + today + '. The local scheduled scrape on the PC likely did not run or failed; check %LOCALAPPDATA%/uk-food-scrape/scrape.log and run scraper/run_daily_local.ps1 by hand.');
+          console.log('latest retail date:', latest, '| Riga now:', today, hour + 'h', '| expected at least:', expected);
+          if (!latest || latest < expected) {
+            console.error('STALE: no retail rows for ' + expected + '. The local scheduled scrape on the PC likely did not run or failed; check %LOCALAPPDATA%/uk-food-scrape/scrape.log and run scraper/run_daily_local.ps1 by hand.');
             process.exit(1);
           }
           "
